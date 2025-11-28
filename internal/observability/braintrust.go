@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	braintrustClient *braintrust.Client
+	braintrustClient  *braintrust.Client
 	braintrustEnabled bool
 )
 

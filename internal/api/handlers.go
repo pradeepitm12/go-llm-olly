@@ -118,3 +118,4 @@ func (h *Handler) Chat(c *gin.Context) {
 		Usage:    resp.Usage,
 	})
 }
+

@@ -171,6 +171,8 @@ func LogLLMCallToDatadog(ctx context.Context, traceID, spanID, serviceName, oper
 	}
 
 	// Prepare meta tags
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/api/
+	// Datadog expects meta.kind (not meta.span.kind) - see example in documentation
 	metaTags := make(map[string]interface{})
 	if tags != nil {
 		for k, v := range tags {
@@ -178,8 +180,9 @@ func LogLLMCallToDatadog(ctx context.Context, traceID, spanID, serviceName, oper
 		}
 	}
 
-	// Add required span.kind field
-	metaTags["span.kind"] = "llm"
+	// Add required kind field - Datadog expects meta["kind"] = "llm"
+	// Example from docs: "meta": { "kind": "llm", "input": {...}, "output": {...} }
+	metaTags["kind"] = "llm"
 
 	span := map[string]interface{}{
 		"trace_id":  traceIDNum,
@@ -223,3 +226,4 @@ func hashStringToUint64(s string) uint64 {
 	}
 	return hash
 }
+

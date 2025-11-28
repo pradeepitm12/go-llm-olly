@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pradeepitm12/go-llm-olly/internal/config"
+	openai "github.com/sashabaranov/go-openai"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -38,15 +39,17 @@ func NewObservabilityManager(cfg *config.Config) *ObservabilityManager {
 func (om *ObservabilityManager) LogLLMCall(ctx context.Context, data LLMCallData) error {
 	errors := []error{}
 
-	// 1. OpenTelemetry (SigNoz)
-	if om.cfg.IsSignozEnabled() {
+	// 1. OpenTelemetry (SigNoz, Langfuse, and Datadog OTLP)
+	// All backends receive traces automatically through OpenTelemetry spans
+	// gen_ai.* attributes for Langfuse, llm.* attributes for Datadog
+	if om.cfg.IsSignozEnabled() || om.cfg.IsLangfuseEnabled() || om.cfg.IsDatadogEnabled() {
 		if err := om.logToOpenTelemetry(ctx, data); err != nil {
 			fmt.Printf("[ERROR] OpenTelemetry logging failed: %v\n", err)
 			errors = append(errors, fmt.Errorf("OpenTelemetry: %w", err))
 		}
 	}
 
-	// 2. Langfuse (OpenTelemetry OTLP + HTTP API for comprehensive data)
+	// 2. Langfuse HTTP API (complements OTLP for comprehensive data)
 	// OTLP provides automatic gen_ai.* mapping, HTTP API provides explicit control
 	// Both methods send data to ensure complete observability
 	if om.cfg.IsLangfuseEnabled() {
@@ -64,7 +67,10 @@ func (om *ObservabilityManager) LogLLMCall(ctx context.Context, data LLMCallData
 		}
 	}
 
-	// 4. Datadog
+	// 4. Datadog (OpenTelemetry OTLP + HTTP API for comprehensive data)
+	// OTLP provides automatic mapping, HTTP API provides explicit control with input/output
+	// Both methods send data to ensure complete observability
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/api/
 	if om.cfg.IsDatadogEnabled() {
 		if err := om.logToDatadog(ctx, data); err != nil {
 			fmt.Printf("[ERROR] Datadog logging failed: %v\n", err)
@@ -80,7 +86,8 @@ func (om *ObservabilityManager) LogLLMCall(ctx context.Context, data LLMCallData
 	return nil
 }
 
-// logToOpenTelemetry logs to OpenTelemetry (SigNoz)
+// logToOpenTelemetry logs to OpenTelemetry (SigNoz, Langfuse, and Datadog)
+// All three backends receive traces via OTLP with appropriate attributes
 func (om *ObservabilityManager) logToOpenTelemetry(ctx context.Context, data LLMCallData) error {
 	// Use the OpenTelemetry context if provided, otherwise use the passed context
 	otelCtx := ctx
@@ -247,20 +254,59 @@ func (om *ObservabilityManager) logToDatadog(ctx context.Context, data LLMCallDa
 		"llm.duration_ms": data.Duration.Milliseconds(),
 	}
 
-	// Add input/output (truncate if too long)
+	// Add input/output - format according to Datadog API documentation
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/api/
+	// IMPORTANT: For LLM spans (kind="llm"), Datadog ONLY accepts "messages" format, not "value" format
+	// Error: "llm spans can only have IO Messages, not value"
+	// Format: "input": { "messages": [...] } and "output": { "messages": [...] }
 	if data.Input != nil {
-		inputStr := fmt.Sprintf("%v", data.Input)
-		if len(inputStr) > 1000 {
-			inputStr = inputStr[:1000] + "..."
+		// Check if input is a messages array (OpenAI format)
+		if messages, ok := data.Input.([]openai.ChatCompletionMessage); ok {
+			// Format as messages array for Datadog
+			// Convert to Datadog format: [{ "role": "...", "content": "..." }]
+			datadogMessages := make([]map[string]interface{}, len(messages))
+			for i, msg := range messages {
+				datadogMessages[i] = map[string]interface{}{
+					"role":    msg.Role,
+					"content": msg.Content,
+				}
+			}
+			tags["input"] = map[string]interface{}{
+				"messages": datadogMessages,
+			}
+		} else {
+			// For non-messages input, convert to messages format
+			// Extract text content and wrap in user message
+			inputStr := fmt.Sprintf("%v", data.Input)
+			tags["input"] = map[string]interface{}{
+				"messages": []map[string]interface{}{
+					{
+						"role":    "user",
+						"content": inputStr,
+					},
+				},
+			}
 		}
-		tags["llm.input"] = inputStr
 	}
 	if data.Output != nil {
+		// For LLM spans, output must also be in messages format
+		// Format: "output": { "messages": [{ "role": "assistant", "content": "..." }] }
 		outputStr := fmt.Sprintf("%v", data.Output)
-		if len(outputStr) > 1000 {
-			outputStr = outputStr[:1000] + "..."
+		// Remove quotes if it's a JSON string
+		if outputJSON, err := json.Marshal(data.Output); err == nil {
+			outputStr = string(outputJSON)
+			if len(outputStr) > 2 && outputStr[0] == '"' && outputStr[len(outputStr)-1] == '"' {
+				outputStr = outputStr[1 : len(outputStr)-1]
+			}
 		}
-		tags["llm.output"] = outputStr
+		tags["output"] = map[string]interface{}{
+			"messages": []map[string]interface{}{
+				{
+					"role":    "assistant",
+					"content": outputStr,
+				},
+			},
+		}
 	}
 
 	// Add usage tags
@@ -346,3 +392,4 @@ func extractUserMessageText(input interface{}) string {
 	// Fallback to string representation
 	return fmt.Sprintf("%v", input)
 }
+

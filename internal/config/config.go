@@ -93,3 +93,4 @@ func (c *Config) IsBraintrustEnabled() bool {
 func (c *Config) IsDatadogEnabled() bool {
 	return c.DatadogAPIKey != ""
 }
+

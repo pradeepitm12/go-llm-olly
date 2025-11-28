@@ -5,6 +5,7 @@
 *.so
 *.dylib
 go-llm-olly
+server
 
 # Test binary
 *.test
@@ -32,4 +33,5 @@ go.work
 # OS
 .DS_Store
 Thumbs.db
+
 

@@ -27,9 +27,10 @@ func main() {
 	// Initialize observability backends
 	ctx := context.Background()
 
-	// 1. Initialize OpenTelemetry (SigNoz + Langfuse via OTLP)
-	// Langfuse is integrated via OpenTelemetry OTLP - automatic gen_ai.* mapping
+	// 1. Initialize OpenTelemetry (SigNoz + Langfuse + Datadog via OTLP)
+	// All backends receive traces via OpenTelemetry OTLP
 	// Reference: https://langfuse.com/integrations/native/opentelemetry
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/otel_instrumentation/
 	shutdownOTel, err := observability.InitOpenTelemetry(
 		ctx,
 		cfg.SignozEndpoint,
@@ -38,6 +39,8 @@ func main() {
 		cfg.LangfusePublicKey,
 		cfg.LangfuseSecretKey,
 		cfg.LangfuseBaseURL,
+		cfg.DatadogAPIKey,
+		cfg.DatadogSite,
 	)
 	if err != nil {
 		log.Printf("Warning: Failed to initialize OpenTelemetry: %v", err)
@@ -67,14 +70,17 @@ func main() {
 		}
 	}
 
-	// 5. Initialize Datadog
+	// 5. Initialize Datadog HTTP API (complements OTLP for comprehensive data)
+	// OTLP provides automatic mapping, HTTP API provides explicit control with input/output
+	// Both methods ensure complete observability
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/api/
 	if err := observability.InitDatadog(
 		cfg.DatadogAPIKey,
 		cfg.DatadogSite,
 		cfg.OtelServiceName,
 		cfg.DatadogLLMObsEnabled == "1",
 	); err != nil {
-		log.Printf("Warning: Failed to initialize Datadog: %v", err)
+		log.Printf("Warning: Failed to initialize Datadog HTTP API: %v", err)
 	}
 	defer observability.ShutdownDatadog()
 
@@ -119,7 +125,7 @@ func main() {
 		fmt.Println("  ✅ Braintrust")
 	}
 	if cfg.IsDatadogEnabled() {
-		fmt.Println("  ✅ Datadog")
+		fmt.Println("  ✅ Datadog (OpenTelemetry OTLP + HTTP API)")
 	}
 	if !cfg.IsSignozEnabled() && !cfg.IsLangfuseEnabled() && !cfg.IsBraintrustEnabled() && !cfg.IsDatadogEnabled() {
 		fmt.Println("  ⚠️  No observability backends configured")
@@ -150,3 +156,4 @@ func main() {
 
 	fmt.Println("✅ Server stopped")
 }
+

@@ -21,9 +21,9 @@ var (
 	tracerProvider *sdktrace.TracerProvider
 )
 
-// InitOpenTelemetry initializes OpenTelemetry for SigNoz and optionally Langfuse
-// According to https://github.com/orgs/langfuse/discussions/7436, Langfuse supports OpenTelemetry via OTLP
-func InitOpenTelemetry(ctx context.Context, endpoint, ingestionKey, serviceName string, langfusePublicKey, langfuseSecretKey, langfuseBaseURL string) (func(), error) {
+// InitOpenTelemetry initializes OpenTelemetry for SigNoz, Langfuse, and Datadog
+// All three backends can receive traces via OpenTelemetry OTLP
+func InitOpenTelemetry(ctx context.Context, endpoint, ingestionKey, serviceName string, langfusePublicKey, langfuseSecretKey, langfuseBaseURL string, datadogAPIKey, datadogSite string) (func(), error) {
 	// Create resource with service name
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
@@ -132,6 +132,60 @@ func InitOpenTelemetry(ctx context.Context, endpoint, ingestionKey, serviceName 
 		}
 	}
 
+	// 3. Configure Datadog exporter (OTLP - supports LLM Observability)
+	// Datadog supports OpenTelemetry 1.37+ semantic conventions for generative AI
+	// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/otel_instrumentation/
+	// Endpoint: https://otlp.{site}/v1/traces (no agent required for direct API ingestion)
+	var datadogExporter sdktrace.SpanExporter
+	if datadogAPIKey != "" {
+		// Datadog OTLP endpoint for direct API ingestion (no agent required)
+		// Endpoint: https://otlp.{site}/v1/traces
+		// Examples:
+		// - US1: otlp.datadoghq.com
+		// - EU: otlp.datadoghq.eu
+		// - US5: otlp.us5.datadoghq.com
+		datadogHost := "otlp.datadoghq.com"
+		if datadogSite != "" && datadogSite != "datadoghq.com" {
+			// Handle different Datadog sites
+			if strings.Contains(datadogSite, "datadoghq.eu") {
+				datadogHost = "otlp.datadoghq.eu"
+			} else if strings.HasPrefix(datadogSite, "us") {
+				// e.g., us5.datadoghq.com -> otlp.us5.datadoghq.com
+				datadogHost = "otlp." + datadogSite
+			} else {
+				// Default: assume it's already in the right format
+				datadogHost = "otlp." + datadogSite
+			}
+		}
+		datadogHost += ":443"
+
+		// Datadog OTLP requires specific headers
+		// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/otel_instrumentation/
+		datadogHeaders := map[string]string{
+			"DD-API-KEY":     datadogAPIKey,
+			"DD-OTLP-SOURCE": "datadog",
+		}
+
+		// Datadog OTLP endpoint: https://otlp.{site}/v1/traces
+		// Reference: https://docs.datadoghq.com/llm_observability/instrumentation/otel_instrumentation/
+		// The OpenTelemetry HTTP exporter appends /v1/traces by default, so we set endpoint to just the host
+		// and let the exporter handle the path automatically
+		fmt.Printf("[OpenTelemetry] Configuring Datadog OTLP: https://%s/v1/traces\n", datadogHost)
+
+		var err error
+		datadogExporter, err = otlptracehttp.New(ctx,
+			otlptracehttp.WithEndpoint(datadogHost),
+			// Don't set custom URL path - let exporter use default /v1/traces
+			otlptracehttp.WithHeaders(datadogHeaders),
+		)
+		if err != nil {
+			fmt.Printf("[WARNING] Datadog OTLP exporter creation failed: %v\n", err)
+			fmt.Printf("[WARNING] Datadog will not receive traces via OTLP\n")
+		} else {
+			fmt.Println("[OpenTelemetry] Datadog OTLP exporter configured - LLM Observability enabled")
+		}
+	}
+
 	// Collect all configured exporters
 	var exporters []sdktrace.SpanExporter
 	if signozExporter != nil {
@@ -139,6 +193,9 @@ func InitOpenTelemetry(ctx context.Context, endpoint, ingestionKey, serviceName 
 	}
 	if langfuseExporter != nil {
 		exporters = append(exporters, langfuseExporter)
+	}
+	if datadogExporter != nil {
+		exporters = append(exporters, datadogExporter)
 	}
 
 	if len(exporters) == 0 {
@@ -148,14 +205,26 @@ func InitOpenTelemetry(ctx context.Context, endpoint, ingestionKey, serviceName 
 	// Create multi-exporter if we have multiple, otherwise use single
 	var finalExporter sdktrace.SpanExporter
 	if len(exporters) > 1 {
+		exporterNames := []string{}
+		if signozExporter != nil {
+			exporterNames = append(exporterNames, "SigNoz")
+		}
+		if langfuseExporter != nil {
+			exporterNames = append(exporterNames, "Langfuse")
+		}
+		if datadogExporter != nil {
+			exporterNames = append(exporterNames, "Datadog")
+		}
 		finalExporter = newMultiExporter(exporters...)
-		fmt.Printf("[OpenTelemetry] Using multi-exporter for %d exporters (SigNoz + Langfuse)\n", len(exporters))
+		fmt.Printf("[OpenTelemetry] Using multi-exporter for %d exporters (%s)\n", len(exporters), strings.Join(exporterNames, " + "))
 	} else {
 		finalExporter = exporters[0]
 		if signozExporter != nil {
 			fmt.Println("[OpenTelemetry] Using single exporter (SigNoz)")
 		} else if langfuseExporter != nil {
 			fmt.Println("[OpenTelemetry] Using single exporter (Langfuse)")
+		} else if datadogExporter != nil {
+			fmt.Println("[OpenTelemetry] Using single exporter (Datadog)")
 		} else {
 			fmt.Println("[OpenTelemetry] Using single exporter")
 		}
@@ -205,3 +274,4 @@ func GetTracer() trace.Tracer {
 func GetTracerProvider() *sdktrace.TracerProvider {
 	return tracerProvider
 }
+
